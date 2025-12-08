@@ -11,12 +11,30 @@ services:
   server:
     build:
       context: .
+    env_file: .env
     environment:
-      NODE_ENV: production
+      NODE_ENV: development
     ports:
       - 1337:1337
     volumes:
       - ./:/usr/src/app
+      - /usr/src/app/node_modules
+    depends_on:
+      - db
+  db:
+    image: postgres
+    restart: always
+    environment:
+      - POSTGRES_DB=${DB_NAME}
+      - POSTGRES_USER=${DB_USER}
+      - POSTGRES_PASSWORD=${DB_PASSWORD}
+    ports:
+      - ${DB_PORT}:5432
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+volumes:
+  db-data:
 
 # The commented out section below is an example of how to define a PostgreSQL
 # database that your application can use. `depends_on` tells Docker Compose to
