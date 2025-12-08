@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
-    "nodemon": "nodemon main.js --host localhost --port 1337 --cache ./cache"
+    "nodemon": "nodemon main.js --host 0.0.0.0 --port 1337 --cache ./cache"
   },
   "repository": {
     "type": "git",

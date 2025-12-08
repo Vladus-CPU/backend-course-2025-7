@@ -35,4 +35,4 @@ COPY . .
 EXPOSE 1337
 
 # Run the application.
-CMD npx nodemon -L --inspect=0.0.0.0:1337 main.js
+CMD npm run nodemon 
