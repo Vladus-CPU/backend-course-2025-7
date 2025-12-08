@@ -8,7 +8,7 @@ const swaggerJsdoc = require('swagger-jsdoc');
 const swaggerUi = require('swagger-ui-express');
 const program = commander.program;
 require('dotenv').config();
-
+console.log("ПЕРЕВІРКА ПЕРЕЗАПУСКУ!!! 2 ");
 const pgp = require('pg-promise')();
 const db = pgp({
     host: process.env.DB_HOST,
