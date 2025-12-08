@@ -16,13 +16,14 @@ services:
       NODE_ENV: development
     ports:
       - 1337:1337
+      - 9229:9229
     volumes:
       - ./:/usr/src/app
       - /usr/src/app/node_modules
     depends_on:
       - db
   db:
-    image: postgres
+    image: postgres:16.11-alpine3.23
     restart: always
     environment:
       - POSTGRES_DB=${DB_NAME}

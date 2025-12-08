@@ -7,11 +7,29 @@ const multer = require('multer');
 const swaggerJsdoc = require('swagger-jsdoc');
 const swaggerUi = require('swagger-ui-express');
 const program = commander.program;
+require('dotenv').config();
+
+const pgp = require('pg-promise')();
+const db = pgp({
+    host: process.env.DB_HOST,
+    port: process.env.DB_PORT,
+    database: process.env.DB_NAME,
+    user: process.env.DB_USER,
+    password: process.env.DB_PASSWORD });
+
+db.connect()
+    .then(obj => {
+        obj.done();
+        console.log('Connected to database');
+    })
+    .catch(e => {
+        console.log('ERROR connecting to database: ' + e.message);
+    });
 
 program
-    .requiredOption('-h, --host <host>', 'server address')
-    .requiredOption('-p, --port <port>', 'server port')
-    .requiredOption('-c, --cache <cache>', 'path to cache directory');
+    .option('-h, --host <host>', 'server address', process.env.HOST || '0.0.0.0')
+    .option('-p, --port <port>', 'server port', process.env.PORT || 1337)
+    .option('-c, --cache <cache>', 'path to cache directory', process.env.CACHE || './cache');
 
 program.parse();
 const options = program.opts();
@@ -23,7 +41,7 @@ if (!fs.existsSync(options.cache)) {
 
 const app = express();
 const server = http.createServer(app);
-let inventory = {};
+// let inventory = {};
 
 let nextid = 1;
 function genid() {
@@ -42,14 +60,7 @@ const storage = multer.diskStorage({
         callback(null, options.cache);
     },
     filename: function (request, file, callback) {
-        let id;
-        if (request.params && request.params.id) {
-            id = request.params.id;
-        } else {
-            id = genid();
-            request.generatedid = id;
-        }
-        const newFile = id + path.extname(file.originalname);
+        const newFile = Date.now() + '-' + file.originalname;
         request.generatedfile = newFile; 
         callback(null, newFile);
     }
@@ -99,7 +110,7 @@ app.use('/docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
  *       400:
  *         description: Помилка вхідних даних
  */
-app.post('/register', upload.single('photo'), function (request, response) {
+app.post('/register', upload.single('photo'), async function (request, response) {
     const inventory_name = request.body.inventory_name;
     const description = request.body.description || '';
     if (!inventory_name) {
@@ -108,16 +119,18 @@ app.post('/register', upload.single('photo'), function (request, response) {
     if (!request.file) {
         return response.status(400).send('Missing photo file');
     }
-    const newid = request.generatedid;
-    const newitem = {
-        id: newid,
-        inventory_name: inventory_name,
-        description: description,
-        photourl: cachepath + '/' + request.file.filename,
-        photofilename: request.file.filename
-    };
-    inventory[newid] = newitem;
-    response.status(201).json(newitem);
+    const photofilename = request.file.filename;
+    const photourl = cachepath + '/' + photofilename;
+    try {
+        const newitem = await db.one(
+            'INSERT INTO inventory(inventory_name, description, photourl, photofilename) VALUES($1, $2, $3, $4) RETURNING *',
+            [inventory_name, description, photourl, photofilename]
+        );
+        response.status(201).json(newitem);
+    } catch (err) {
+        console.error(err);
+        response.status(500).send(err.message);
+    }
 });
 
 /**
@@ -129,9 +142,13 @@ app.post('/register', upload.single('photo'), function (request, response) {
  *       200:
  *         description: Список елементів
  */
-app.get('/inventory', function (request, response) {
-    const items =Object.values(inventory);
-    response.status(200).json(items);
+app.get('/inventory', async function (request, response) {
+    try {
+        const items = await db.any('SELECT * FROM inventory');
+        response.status(200).json(items);
+    } catch (err) {
+        response.status(500).send(err.message);
+    }
 });
 
 /**
@@ -151,12 +168,17 @@ app.get('/inventory', function (request, response) {
  *       404:
  *         description: Елемент не знайдено
  */
-app.get('/inventory/:id', function (request, response) {
+app.get('/inventory/:id', async function (request, response) {
     const id = request.params.id;
-    if (!inventory[id]) {
-        return response.status(404).send('Not found');
+    try {
+        const item = await db.oneOrNone('SELECT * FROM inventory WHERE id = $1', [id]);
+        if (!item) {
+            return response.status(404).send('Not found');
+        }
+        response.status(200).json(item);
+    } catch (err) {
+        response.status(500).send(err.message);
     }
-    response.status(200).json(inventory[id]);
 });
 
 /**
@@ -187,24 +209,28 @@ app.get('/inventory/:id', function (request, response) {
  *       400:
  *         description: Помилка вхідних даних
  */
-app.put('/inventory/:id', function (request, response) {
+app.put('/inventory/:id', async function (request, response) {
     const id = request.params.id;
-    if (!inventory[id]) {
-        return response.status(404).send('Not found');
-    }
     const inventory_name = request.body.inventory_name;
     const description = request.body.description;
     if (!inventory_name && description === undefined) {
         return response.status(400).send('Missing inventory_name or description');
     }
-    const item = inventory[id];
-    if (inventory_name !== undefined) {
-        item.inventory_name = inventory_name;
+    try {
+        const item = await db.oneOrNone('SELECT * FROM inventory WHERE id = $1', [id]);
+        if (!item) {
+            return response.status(404).send('Not found');
+        }
+        const newName = inventory_name !== undefined ? inventory_name : item.inventory_name;
+        const newDesc = description !== undefined ? description : item.description;
+        const updatedItem = await db.one(
+            'UPDATE inventory SET inventory_name=$1, description=$2 WHERE id=$3 RETURNING *',
+            [newName, newDesc, id]
+        );
+        response.status(200).json(updatedItem);
+    } catch (err) {
+        response.status(500).send(err.message);
     }
-    if (description !== undefined) {
-        item.description = description;
-    }
-    response.status(200).json(item);
 });
 
 /**
@@ -226,17 +252,21 @@ app.put('/inventory/:id', function (request, response) {
  */
 app.get('/inventory/:id/photo', async function (request, response) {
     const id = request.params.id;
-    if (!inventory[id]) {
-        return response.status(404).send('Not found');
-    }
-    const item = inventory[id];
-    const photoPath = path.resolve(options.cache, item.photofilename);
     try {
-        await fs.promises.access(photoPath);
-        response.status(200).header('Content-Type', 'image/jpeg');
-        response.sendFile(photoPath);
-    } catch {
-        return response.status(404).send('Photo not found');
+        const item = await db.oneOrNone('SELECT * FROM inventory WHERE id = $1', [id]);
+        if (!item) {
+            return response.status(404).send('Not found');
+        }
+        const photoPath = path.resolve(options.cache, item.photofilename);
+        try {
+            await fs.promises.access(photoPath);
+            response.status(200).header('Content-Type', 'image/jpeg');
+            response.sendFile(photoPath);
+        } catch {
+            return response.status(404).send('Photo not found on disk');
+        }
+    } catch (err) {
+        response.status(500).send(err.message);
     }
 });
 
@@ -266,18 +296,26 @@ app.get('/inventory/:id/photo', async function (request, response) {
  *       400:
  *         description: Помилка вхідних даних
  */
-app.put('/inventory/:id/photo', upload.single('photo'), function (request, response) {
+app.put('/inventory/:id/photo', upload.single('photo'), async function (request, response) {
     const id = request.params.id;
-    if (!inventory[id]) {
-        return response.status(404).send('Not found');
-    }
     if (!request.file) {
         return response.status(400).send('Missing photo file');
     }
-    const item = inventory[id];
-    item.photourl = cachepath + '/' + request.file.filename;
-    item.photofilename = request.file.filename;
-    response.status(200).json(item);
+    try {
+        const item = await db.oneOrNone('SELECT * FROM inventory WHERE id = $1', [id]);
+        if (!item) {
+            return response.status(404).send('Not found');
+        }
+        const photofilename = request.file.filename;
+        const photourl = cachepath + '/' + request.file.filename;
+        const updatedItem = await db.one(
+            'UPDATE inventory SET photourl=$1, photofilename=$2 WHERE id=$3 RETURNING *',
+            [photourl, photofilename, id]
+        );
+        response.status(200).json(updatedItem);
+    } catch (err) {
+        response.status(500).send(err.message);
+    }
 });
 
 /**
@@ -299,20 +337,24 @@ app.put('/inventory/:id/photo', upload.single('photo'), function (request, respo
  */
 app.delete('/inventory/:id', async function (request, response) {
     const id = request.params.id;
-    if (!inventory[id]) {
-        return response.status(404).send('Not found');
-    }
-    const item = inventory[id];
-    if (item.photofilename) {
-        const photoPath = path.join(options.cache, item.photofilename);
-        try {
-            await fs.promises.unlink(photoPath);
-        } catch (err) {
-            console.error(`Error deleting photo file: ${err.message}: ${photoPath}`);
+    try {
+        const item = await db.oneOrNone('SELECT photofilename FROM inventory WHERE id = $1', [id]);
+        if (!item) {
+            return response.status(404).send('Not found');
         }
+        await db.none('DELETE FROM inventory WHERE id = $1', [id]);
+        if (item.photofilename) {
+            const photoPath = path.join(options.cache, item.photofilename);
+            try {
+                await fs.promises.unlink(photoPath);
+            } catch (err) {
+                console.error(`Error deleting photo file: ${err.message}`);
+            }
+        }
+        response.status(200).send('Deleted');
+    } catch (err) {
+        response.status(500).send(err.message);
     }
-    delete inventory[id];
-    response.status(200).send('Deleted');
 });
 
 /**
@@ -338,29 +380,33 @@ app.delete('/inventory/:id', async function (request, response) {
  *       404:
  *         description: Елемент не знайдено
  */
-app.post('/search', function (request, response) {
+app.post('/search', async function (request, response) {
     const id = request.body.id;
     const includePhoto = request.body.includePhoto === 'on';
-    if (!inventory[id]) {
-        return response.status(404).send('Not found');
-    }
-    const item = inventory[id];
-    if (!item.photofilename) {
-        return response.status(404).send('Not found');
-    }
-    let description = item.description;
-    if (includePhoto && item.photourl) {
-        if (description) {
-            description += ' ';
+    try {
+        const item = await db.oneOrNone('SELECT * FROM inventory WHERE id = $1', [id]);
+                if (!item) {
+            return response.status(404).send('Not found');
         }
-        description += 'Photo: ' + item.photourl;
+        if (!item.photofilename) {
+            return response.status(404).send('Not found');
+        }
+        let description = item.description;
+        if (includePhoto && item.photourl) {
+            if (description) {
+                description += ' ';
+            }
+            description += 'Photo: ' + item.photourl;
+        }
+        const result = {
+            id: item.id,
+            inventory_name: item.inventory_name,
+            description: description
+        };
+        response.json(result);
+    } catch (err) {
+        response.status(500).send(err.message);
     }
-    const result = {
-        id: item.id,
-        inventory_name: item.inventory_name,
-        description: description
-    };
-    response.json(result);
 });
 
 app.use(function (request, response) {
